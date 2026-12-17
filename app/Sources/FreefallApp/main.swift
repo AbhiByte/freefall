@@ -18,7 +18,7 @@ import SwiftUI
 //                                     every onboarding screen to PNG (ImageRenderer, light
 //                                     and dark); needs no visible screen
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     let state = AppState.shared
     var statusItem: NSStatusItem?
     let popover = NSPopover()
@@ -29,10 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
-    /// Built-in updates (design: src/freefall/update.py): nothing is asked until the user clicks
-    /// "Check for Updates…" or turns on the daily check.
-    var updates: UpdateController?
-    let updateItem = NSMenuItem(title: "Check for Updates…", action: nil, keyEquivalent: "")
+    var finder: WindowFinder?
 
     /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
     /// (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) through the main menu's key equivalents. Without one,
@@ -41,10 +38,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let main = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        updateItem.target = updates
-        updateItem.action = #selector(UpdateController.menuAction)
-        appMenu.addItem(updateItem)
-        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Freefall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
@@ -67,15 +60,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         try? FileManager.default.createDirectory(at: UpdateController.profile, withIntermediateDirectories: true)
         SecureFieldMask.manualStateFile = UpdateController.profile.appendingPathComponent("manual-accessibility.json")
         SecureFieldMask.restoreAfterCrash()
-        let u = UpdateController(state: state)
-        u.changed = { [weak self] in self?.refreshUpdateItem() }
-        state.openUpdate = { [weak self, weak u] in
-            self?.popover.performClose(nil)
-            u?.menuAction()
-        }
-        updates = u
+        // A source fork should never install an upstream binary over itself.
         installMenu()
-        u.start()
+        state.openFinder = { [weak self] in self?.showFinder() }
+        state.startAssistant = { [weak self] in self?.startAssistant() }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = StatusIcon.image(running: false)
         item.button?.target = self
@@ -109,7 +97,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // or without a key is offered the ChatGPT plan without opening Settings.
         // A provider the user never chose is the first model that works here
         // (ModelChoice.firstWorking); the slow checks finish before connecting.
-        if !state.onboarded {
+        if !state.onboarded && (state.privacyPaused || state.onboardingResumeStep == nil) {
+            showFinder()
+        } else if state.privacyPaused {
+            showCommandBox()
+        } else if !state.onboarded {
             state.pickFirstModel {}
             show("onboarding")
         } else {
@@ -133,7 +125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Opening Freefall again (Dock, Finder, Spotlight) opens the command box,
     /// so it is reachable even when the menu-bar icon hides behind the notch.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !state.onboarded { show("onboarding") } else { openCommandBox() }
+        if finder != nil || (!state.onboarded && state.privacyPaused) { showFinder() }
+        else if !state.onboarded { show("onboarding") }
+        else { openCommandBox() }
         return false
     }
 
@@ -334,7 +328,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         b.image = StatusIcon.image(running: activity.isActive)
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
-        if state.status == .connected {
+        if state.privacyPaused {
+            item.length = NSStatusItem.variableLength
+            b.imagePosition = .imageLeading
+            b.title = " Paused"
+            b.toolTip = "Freefall Focus · Assistant disconnected"
+            b.setAccessibilityLabel("Freefall Focus, paused")
+        } else if state.status == .connected {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
             b.title = " " + state.menuBarTitle
@@ -369,19 +369,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func statusMenu() -> NSMenu {
         let m = NSMenu()
         m.autoenablesItems = false
-        if let u = updates {
-            let check = NSMenuItem(title: u.menuTitle, action: #selector(UpdateController.menuAction), keyEquivalent: "")
-            check.target = u
-            check.isEnabled = u.menuEnabled
-            m.addItem(check)
-            if let old = u.installer.rollbackVersion {
-                let back = NSMenuItem(title: "Go back to Freefall \(old)…", action: #selector(UpdateController.rollbackAction),
-                                      keyEquivalent: "")
-                back.target = u
-                m.addItem(back)
-            }
-            m.addItem(.separator())
-        }
+        m.addItem(withTitle: "Find Text in Window…", action: #selector(showFinder), keyEquivalent: "").target = self
+        let title = state.privacyPaused ? (state.onboarded ? "Resume Assistant" : "Set Up Assistant") : "Pause Assistant"
+        m.addItem(withTitle: title, action: #selector(togglePrivacy), keyEquivalent: "").target = self
+        m.addItem(.separator())
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
         settings.target = self
         m.addItem(settings)
@@ -391,11 +382,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @objc func openSettingsWindow() { show("settings") }
 
-    /// The app menu's update item follows the update phase (title, progress, enabled).
-    func refreshUpdateItem() {
-        guard let u = updates else { return }
-        updateItem.title = u.menuTitle
-        updateItem.isEnabled = u.menuEnabled
+    @objc func togglePrivacy() {
+        if state.privacyPaused { startAssistant() } else { state.pauseForPrivacy() }
+    }
+
+    @objc func showFinder() {
+        popover.performClose(nil)
+        commandPanel?.close()
+        windows["disclosure"]?.close()
+        windows["onboarding"]?.orderOut(nil)
+        state.pauseForPrivacy()
+        if windows["finder"] == nil {
+            let model = WindowFinder()
+            finder = model
+            let view = WindowFinderView(model: model, onboarded: state.onboarded, start: state.startAssistant)
+            let w = NSWindow(contentViewController: NSHostingController(rootView: view))
+            w.title = "Freefall Focus"
+            w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            w.isReleasedWhenClosed = false
+            w.isRestorable = false
+            w.isExcludedFromWindowsMenu = true
+            w.delegate = self
+            w.setContentSize(NSSize(width: 940, height: 600))
+            w.center()
+            windows["finder"] = w
+            model.sample()
+        }
+        windows["finder"]?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let w = notification.object as? NSWindow, w === windows["finder"] else { return }
+        finder?.clear()
+        finder = nil
+        windows["finder"] = nil
+    }
+
+    func startAssistant() {
+        popover.performClose(nil)
+        commandPanel?.close()
+        windows["finder"]?.close()
+        state.resumeAssistant()
+        if !state.onboarded {
+            state.pickFirstModel {}
+            show("onboarding")
+        }
     }
 
     func show(_ name: String) {
@@ -540,7 +572,7 @@ if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
 } else if let i = argv.firstIndex(of: "--self-test"), i + 1 < argv.count {
     SelfTest.run(outDir: argv[i + 1])
 } else {
-    let delegate = AppDelegate()
+    let delegate = MainActor.assumeIsolated { AppDelegate() }
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
     withExtendedLifetime(delegate) { app.run() }

@@ -2,9 +2,10 @@
 PY := .venv/bin/python
 CLI := $(PY) -m freefall.cli
 
-.PHONY: app app-debug app-stable app-adhoc forget-signing brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
+.PHONY: focus-check app app-debug app-stable app-adhoc forget-signing brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
 
 help:
+	@echo "make focus-check  verify the built app, run the offline demo and test local text search"
 	@echo "make app         Python brain + Freefall.app in one go (scripts/install.sh), signed with a"
 	@echo "                 stable identity so rebuilds keep macOS permissions (the build says which)"
 	@echo "make app-debug   same, with a faster debug build of the app"
@@ -47,6 +48,13 @@ forget-signing:
 
 brain-only:
 	scripts/install.sh --brain
+
+focus-check:
+	@test -x app/build/Freefall.app/Contents/MacOS/Freefall || { echo "Build first with make app-adhoc"; exit 1; }
+	codesign --verify --deep --strict app/build/Freefall.app
+	@mkdir -p .scratch
+	@out=$$(mktemp -d "$$PWD/.scratch/focus.XXXXXX") && echo "Self-test output in $$out" && \
+		app/build/Freefall.app/Contents/MacOS/Freefall --self-test "$$out"
 
 open:
 	open app/build/Freefall.app

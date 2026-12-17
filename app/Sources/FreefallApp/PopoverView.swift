@@ -27,34 +27,43 @@ struct PopoverView: View {
     var body: some View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
-            if let note = state.brainNote, state.status != .connected {
-                brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
-            }
-            if state.status == .connected {
-                sending.padding(.horizontal, 14).padding(.bottom, 10)
-            }
-            if let offer = state.modelOffer {
-                modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
-            }
-            askField.padding(.horizontal, 14)
-            talkHint.padding(.horizontal, 14).padding(.top, 6)
-            if let note = state.talkMovedNote ?? state.shortcutNote {
-                shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
-            }
-            if let note = state.updateNote {
-                updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
-            }
-            mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
-            if maximumHeight != nil {
-                // Its natural height until the screen runs out; then only the
-                // answer, the steps and Recent scroll, and the controls stay.
-                ScrollView {
-                    activity.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { activityHeight = $0 }
-                }
-                .frame(idealHeight: activityHeight, maxHeight: activityHeight)
-                .scrollBounceBehavior(.basedOnSize)
+            if state.privacyPaused {
+                VStack(spacing: 12) {
+                    Text("The assistant is disconnected. You can still search a window on this Mac.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(state.onboarded ? "Resume assistant" : "Set up assistant", action: state.startAssistant)
+                        .buttonStyle(.borderedProminent)
+                }.padding()
             } else {
-                activity
+                if let note = state.brainNote, state.status != .connected {
+                    brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
+                }
+                if state.status == .connected {
+                    sending.padding(.horizontal, 14).padding(.bottom, 10)
+                }
+                if let offer = state.modelOffer {
+                    modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
+                }
+                askField.padding(.horizontal, 14)
+                talkHint.padding(.horizontal, 14).padding(.top, 6)
+                if let note = state.talkMovedNote ?? state.shortcutNote {
+                    shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
+                }
+                if let note = state.updateNote {
+                    updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
+                }
+                mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
+                if maximumHeight != nil {
+                    // Its natural height until the screen runs out; then only the
+                    // answer, the steps and Recent scroll, and the controls stay.
+                    ScrollView {
+                        activity.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { activityHeight = $0 }
+                    }
+                    .frame(idealHeight: activityHeight, maxHeight: activityHeight)
+                    .scrollBounceBehavior(.basedOnSize)
+                } else {
+                    activity
+                }
             }
             Divider().overlay(P.hairline)
             footer.padding(.horizontal, 14).padding(.vertical, 9)
@@ -81,6 +90,7 @@ struct PopoverView: View {
     }
 
     var statusText: (String, Color) {
+        if state.privacyPaused { return ("Paused", P.hold) }
         switch state.status {
         case .off: return ("Not connected", P.ink3)
         case .connecting: return ("Connecting", P.hold)
@@ -145,7 +155,7 @@ struct PopoverView: View {
     var header: some View {
         HStack(spacing: 8) {
             DropMark(size: 16)
-            Text("Freefall").font(T.headline).foregroundStyle(P.ink)
+            Text("Freefall Focus").font(T.headline).foregroundStyle(P.ink)
             Spacer()
             HStack(spacing: 5) {
                 Circle().fill(statusText.1).frame(width: 6, height: 6)
@@ -359,6 +369,10 @@ struct PopoverView: View {
 
     var footer: some View {
         HStack(spacing: 14) {
+            Button("Find text", action: state.openFinder).buttonStyle(LinkButton())
+            if !state.privacyPaused {
+                Button("Pause", action: state.pauseForPrivacy).buttonStyle(LinkButton())
+            }
             Button("History", action: openHistory).buttonStyle(LinkButton())
             Button("Settings", action: openSettings).buttonStyle(LinkButton())
             Spacer()

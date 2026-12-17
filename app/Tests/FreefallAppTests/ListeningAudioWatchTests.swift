@@ -347,3 +347,36 @@ private func runOverlayErrorReset(_ state: AppState) {
     #expect(state.overlay.model.state == .waiting && state.overlay.model.confirm != nil)
     state.endLive(notify: false)
 }
+
+@MainActor @Test func privacyPauseDropsAudioAndQueuedWorkUntilExplicitResume() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.startListening()
+    state.pendingText = ["old request"]
+    state.wantsLive = true
+    state.pauseForPrivacy()
+    state.pauseForPrivacy()
+    mic.emit()
+    state.stopListening()
+    state.connect()
+    state.ask("should be discarded")
+    state.startListening()
+    state.setLive(true)
+    #expect(mic.starts == 1 && mic.stops == 1)
+    #expect(!state.listening && !state.live && !state.wantsLive)
+    #expect(state.session == nil && state.status == .off)
+    #expect(state.pendingText.isEmpty)
+    #expect(AppState(store: state.defaults).privacyPaused)
+    state.resumeAssistant()
+    #expect(!state.privacyPaused && state.pendingText.isEmpty && !state.listening)
+    #expect(!AppState(store: state.defaults).privacyPaused)
+}
+
+@MainActor @Test func privacyPauseClosesLiveMicrophone() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.setLive(true)
+    #expect(state.live)
+    state.pauseForPrivacy()
+    #expect(!state.live && mic.stops == 1)
+}

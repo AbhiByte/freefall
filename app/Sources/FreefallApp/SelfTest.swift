@@ -20,7 +20,7 @@ import SwiftUI
 /// asked, nothing on screen is recorded, and nothing is clicked or typed
 /// (Demo is always a dry run).
 ///
-/// Writes DIR/result.json, DIR/brain.log and three PNGs of the onboarding
+/// Writes DIR/result.json, DIR/brain.log and PNGs of the sample and onboarding
 /// window (rendered from the app's own views, not a screen capture). Exits 0
 /// when the dry run finished.
 enum SelfTest {
@@ -106,8 +106,29 @@ enum SelfTest {
         result["brain_python_line"] = log.split(separator: "\n").first { $0.hasPrefix("brain python:") }.map(String.init) ?? ""
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             png(w, to: out.appendingPathComponent("onboarding-dry-run.png"))
-            state.session?.close()
+            state.pauseForPrivacy()
+            result["privacy_paused"] = state.privacyPaused && state.session == nil && !state.live && !state.listening
             state.brain.stop()
+            let model = WindowFinder()
+            model.sample()
+            let sample = window(WindowFinderView(model: model, onboarded: false, start: {})
+                .frame(width: 940, height: 600))
+            checkSample(model, window: sample, out: out, deadline: Date().addingTimeInterval(15))
+        }
+    }
+
+    @MainActor static func checkSample(_ model: WindowFinder, window w: NSWindow, out: URL, deadline: Date) {
+        if model.phase == .reading && Date() < deadline {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                checkSample(model, window: w, out: out, deadline: deadline)
+            }
+            return
+        }
+        result["revenue_matches"] = model.matches.count
+        result["ok"] = result["ok"] as? Bool == true && result["privacy_paused"] as? Bool == true &&
+            model.phase == .ready && model.matches.count == 2
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            png(w, to: out.appendingPathComponent("focus.png"))
             UserDefaults.standard.removePersistentDomain(forName: suite)
             if let d = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
                 try? d.write(to: out.appendingPathComponent("result.json"))

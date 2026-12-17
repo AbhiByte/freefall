@@ -449,13 +449,8 @@ struct SettingsView: View {
                 launchNote = state.loginItem.note
             }))
             if let launchNote { Text(launchNote).font(T.callout).foregroundStyle(P.ink2) }
-            Toggle(isOn: $state.updateDaily) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Check for updates once a day")
-                    Text("Asks GitHub for a newer signed release and only tells you; nothing downloads without your OK. Off: Freefall checks only when you pick Check for Updates in the menu-bar icon's right-click menu.")
-                        .font(T.callout).foregroundStyle(P.ink2)
-                }
-            }
+            Text("Freefall Focus updates come from your source checkout.")
+                .font(T.callout).foregroundStyle(P.ink2)
         }
         .onAppear {
             launchAtLogin = state.loginItem.isOn
@@ -555,7 +550,7 @@ struct SettingsView: View {
                 HStack(spacing: 12) {
                     DropMark(size: 36)
                     VStack(alignment: .leading) {
-                        Text("Freefall").font(T.title)
+                        Text("Freefall Focus").font(T.title)
                         Text("Version \(Freefall.version). Open source, model-agnostic.").font(T.callout).foregroundStyle(P.ink2)
                     }
                 }

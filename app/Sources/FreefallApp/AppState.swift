@@ -330,6 +330,11 @@ final class AppState: ObservableObject {
     let microphones: AudioInputListing
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
+    @Published private(set) var privacyPaused: Bool {
+        didSet { defaults.set(privacyPaused, forKey: "privacyPaused") }
+    }
+    var openFinder: () -> Void = {}
+    var startAssistant: () -> Void = {}
     @Published var status: ConnectionStatus = .off
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
@@ -462,7 +467,7 @@ final class AppState: ObservableObject {
         } else {
             companion = CompanionSettings.load(from: d)
         }
-        mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
+        mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .dryRun
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         if let saved = d.string(forKey: "provider") {
             provider = saved
@@ -502,6 +507,7 @@ final class AppState: ObservableObject {
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true
         drawingsVisible = d.object(forKey: "drawingsVisible") as? Bool ?? true
         cursorSpeed = Theme.Buddy.Speed(rawValue: d.string(forKey: "cursorSpeed") ?? "") ?? .normal
+        privacyPaused = d.bool(forKey: "privacyPaused")
         onboarded = d.bool(forKey: "onboarded")
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
@@ -737,6 +743,7 @@ final class AppState: ObservableObject {
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
+        guard !privacyPaused else { return }
         reconnectWork?.cancel()  // a connect now replaces a scheduled retry
         reconnectWork = nil
         let attempt = UUID()
@@ -890,6 +897,7 @@ final class AppState: ObservableObject {
     }
 
     func openSession(at url: URL) {
+        guard !privacyPaused else { return }
         session?.close()
         session = nil
         var cfg = SessionConfig()
@@ -943,6 +951,10 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
+        s.events.takeover = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
+            self.pauseForPrivacy()
+        }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
@@ -1030,6 +1042,7 @@ final class AppState: ObservableObject {
     /// by the model or the Live model, so the brain starts it as a model task
     /// (origin "model") and it never becomes a remembered task or preference.
     func ask(_ text: String, replay: Bool = false) {
+        guard !privacyPaused else { return }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         // Name a missing permission now, instead of sending a request no frame can follow.
@@ -1061,6 +1074,7 @@ final class AppState: ObservableObject {
     /// A safe first run: a dry-run session (nothing is posted to any app) with
     /// the picked model, or the scripted Demo model when no key is set.
     func runDemo() {
+        guard !privacyPaused else { demo = .failed("Resume the assistant first."); return }
         if let missing = missingKey {
             demo = .failed(missing + " Or go back and pick the Demo model.")
             return
@@ -1081,6 +1095,7 @@ final class AppState: ObservableObject {
     static let instantDemoText = "scroll down"
 
     func runInstantDemo() {
+        guard !privacyPaused else { demo = .failed("Resume the assistant first."); return }
         demo = .running
         demoInstant = true
         demoSaid = ""
@@ -1094,7 +1109,7 @@ final class AppState: ObservableObject {
 
     /// Offered when the app can start its own brain on this Mac and nothing is connected.
     var firstLookAvailable: Bool {
-        OnboardingFlow.firstLookAllowed(autoStartBrain: autoStartBrain, brainURL: brainURL, sessionOpen: session != nil)
+        !privacyPaused && OnboardingFlow.firstLookAllowed(autoStartBrain: autoStartBrain, brainURL: brainURL, sessionOpen: session != nil)
     }
 
     /// Keychain accounts read for the brain we start: none during the first look.
@@ -1171,6 +1186,57 @@ final class AppState: ObservableObject {
             : .failed(t.notes?.last ?? "The dry run stopped before it finished.")
         forcedMode = nil
         connect()
+    }
+
+    /// Disconnect completely. A normal Stop leaves the session streaming.
+    func pauseForPrivacy() {
+        guard !privacyPaused else { return }
+        privacyPaused = true
+        connectionAttempt = UUID()
+        reconnectWork?.cancel()
+        reconnectWork = nil
+        reconnectAttempt = 0
+        wantsLive = false
+        needsDisclosure = false
+        endLive(notify: false)
+        if listening {
+            listening = false
+            mic.stop()
+            endAudioCapture()
+        }
+        testVoice?.stop()
+        insertPending = false
+        let old = session
+        session = nil
+        old?.events = SessionEvents()
+        old?.userStop()
+        old?.close()
+        failPending("Assistant paused.")
+        forcedMode = nil
+        if let brainSession {
+            let prefix = TaskBook.run(session: brainSession, task: "")
+            for i in tasks.indices where tasks[i].run?.hasPrefix(prefix) == true &&
+                (tasks[i].state == "active" || tasks[i].state == "queued") {
+                tasks[i].state = "stopped"
+                tasks[i].ended = Date()
+            }
+            if !quietSessions { HistoryStore.save(tasks, session: brainSession) }
+        }
+        brainSession = nil
+        brainNote = nil
+        status = .off
+        label = .paused
+        overlay.model.setMicLevel(0)
+        overlay.model.bubble = nil
+        overlay.model.set(state: .paused, text: "Assistant paused")
+    }
+
+    func resumeAssistant() {
+        guard privacyPaused else { return }
+        privacyPaused = false
+        label = .idle
+        overlay.model.set(state: .idle)
+        if onboarded { connect() }
     }
 
     func stop() {
@@ -1299,6 +1365,7 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
+        guard !privacyPaused else { return }
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
@@ -1343,6 +1410,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
+        guard !privacyPaused else { return }
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
@@ -1412,6 +1480,7 @@ final class AppState: ObservableObject {
     /// policy's schedule. After the last try it says it gave up, and the
     /// next request (or Settings) tries again.
     func recover(after why: String) {
+        guard !privacyPaused else { return }
         guard disclosureAccepted else {
             reconnectAttempt = 0
             return
@@ -1553,7 +1622,7 @@ enum HistoryStore {
     /// Off for `--self-test`: its dry run never reads or joins the user's history.
     static var enabled = true
     static var url: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Freefall")
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Freefall Focus")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("history.json")
     }

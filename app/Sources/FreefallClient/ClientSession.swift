@@ -93,6 +93,7 @@ public struct GuideMark: Equatable, Sendable {
 
 /// What the UI (or freefall-client) hears about. All callbacks run on the main queue.
 public struct SessionEvents {
+    public var takeover: () -> Void = {}
     public var log: (String) -> Void = { _ in }
     public var connected: (SessionCreated) -> Void = { _ in }
     public var disconnected: (String) -> Void = { _ in }
@@ -318,7 +319,11 @@ public final class ClientSession {
         installCrashRelease()
     }
 
+    private var closed = false
+
     public func close() {
+        guard !closed else { return }
+        closed = true
         stopped = true
         connection.onEvent = nil
         connection.onOpen = nil
@@ -338,6 +343,7 @@ public final class ClientSession {
     }
 
     func opened() {
+        guard !closed else { return }
         let displays = Displays.all().map(Displays.info)
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
                                    capture: config.captureMode, confirmations: config.confirmations, capabilities: capabilities)
@@ -409,6 +415,7 @@ public final class ClientSession {
     }
 
     func startCapture() {
+        guard !closed else { return }
         let c = newCapturer()
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onHold = { [weak self] why, since in
@@ -890,6 +897,7 @@ public final class ClientSession {
     // MARK: - Incoming
 
     func handle(_ env: Envelope) {
+        guard !closed else { return }
         // Before the brain is verified only session.created counts: no
         // command, AX query or confirmation from it runs.
         guard mayTalk || env.type == EventType.sessionCreated else { return }
@@ -1346,13 +1354,18 @@ public final class ClientSession {
     // MARK: - Stop paths
 
     func userInput(_ d: InputArbiter.Decision) {
+        guard !closed else { return }
         switch d {
         case .ignore: return
-        case .interrupt: halt(nack: .userInput)
+        case .interrupt:
+            let pause = config.mode == .drive && acceptsTakeover
+            halt(nack: .userInput)
+            if pause { events.takeover() }
         case .killAll:
             halt(nack: .escape)
             stopped = true
             overlay?.model.set(state: .paused, text: "Stopped")
+            if config.mode == .drive { events.takeover() }
         }
     }
 

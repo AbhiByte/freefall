@@ -36,7 +36,7 @@ final class UpdateController: NSObject {
             return URL(fileURLWithPath: p)
         }
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Freefall")
+            .appendingPathComponent("Freefall Focus")
     }
 
     init(state: AppState, appURL: URL = Bundle.main.bundleURL,

@@ -503,8 +503,9 @@ struct OnboardingView: View {
             }
             HStack(spacing: 12) {
                 Text("Mode").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
-                OBSegments(label: "Mode", options: [(InputMode.background, "Background: acts for you"),
-                                                    (.guide, "Guide: points, you click")],
+                OBSegments(label: "Mode", options: [(InputMode.dryRun, "Dry run"),
+                                                    (.guide, "Guide"),
+                                                    (.background, "Background")],
                            selection: $state.mode)
             }
             VStack(alignment: .leading, spacing: 6) {
