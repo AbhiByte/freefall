@@ -30,7 +30,7 @@ from ..config import Config, _is_loopback, split_spec
 # Deciders that never call out: the offline keyword check and the test fake.
 OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
 # Providers that replay a script and send nothing anywhere.
-OFFLINE_PROVIDERS = frozenset({"fake"})
+OFFLINE_PROVIDERS = frozenset({"fake", "mlx"})
 # Vendors that talk to a server the user runs: local only when its configured
 # address is loopback (Config.base_url, which the user config sets).
 SELF_HOSTED = frozenset({"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron"})

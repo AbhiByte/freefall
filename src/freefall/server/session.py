@@ -50,7 +50,7 @@ MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
-WARM_VENDORS = {"chatgpt", "codex"}
+WARM_VENDORS = {"chatgpt", "codex", "mlx"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
@@ -255,6 +255,7 @@ class Session:
         self.ws = ws
         self.local = ws is None
         self.cfg = cfg
+        self.local_planner = None
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
@@ -508,7 +509,7 @@ class Session:
         process starts; nothing about the screen is sent. Any failure is left
         for the first request to report, as before."""
         try:
-            await get_provider(self.cfg.provider, self.cfg).warm()
+            await self.planner(self.cfg.provider).warm()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -623,6 +624,8 @@ class Session:
         except AudioTooLong:
             raise
         except Exception as exc:
+            if split_spec(self.cfg.provider)[0] == "mlx":
+                raise
             spec = local_speech.downloaded(exclude=self.cfg.stt)
             if spec is None:
                 raise
@@ -836,6 +839,8 @@ class Session:
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
+                if self.live and getattr(self.live.backend, "local_input", False):
+                    self.live.backend.invalidate()
                 await self.stop()
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
@@ -974,6 +979,13 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
+    def planner(self, spec):
+        if spec == self.cfg.provider and split_spec(spec)[0] == "mlx":
+            if self.local_planner is None:
+                self.local_planner = get_provider(spec, self.cfg)
+            return self.local_planner
+        return get_provider(spec, self.cfg)
+
     def brain(self, provider=None, decider=None, planning=False, model=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
@@ -989,7 +1001,7 @@ class Session:
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
-            provider=model or get_provider(provider or cfg.provider, cfg),
+            provider=model or self.planner(provider or cfg.provider),
             decider=decision,
             ring=self.ring,
             executor=sink,
@@ -1437,7 +1449,7 @@ class Session:
                 log(f"refused live.start: {exc}")
                 await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
                 raise LiveStartError(str(exc)) from None
-        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+        if voice_stays_local(cfg) and split_spec(spec)[0] not in {"fake", "mlx"}:
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
             # A speech model the brain runs itself does too, with that switch
@@ -1465,7 +1477,8 @@ class Session:
         for n, candidate in enumerate(candidates):
             backend = None
             try:
-                backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms)
+                kwargs = {"planner": self.planner(cfg.provider)} if split_spec(candidate)[0] == "mlx" else {}
+                backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms, **kwargs)
                 grounder = None
                 if cfg.grounder:
                     try:
@@ -1679,6 +1692,8 @@ class Session:
             cleanup.callback(self.tasks.close)
             if self.capture:
                 cleanup.callback(self.capture.stop)
+            if self.local_planner is not None:
+                cleanup.push_async_callback(self.local_planner.close)
             cleanup.push_async_callback(self.live_stop, notify=False)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client

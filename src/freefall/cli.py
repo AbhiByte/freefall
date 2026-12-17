@@ -122,6 +122,7 @@ def _key_vendor(spec: str) -> str | None:
         "fake",
         "off",  # push to talk turned off (audio/stt.py OffSTT)
         "nemotron",
+        "mlx",
         "ollama",
         "lmstudio",
         "vllm",
@@ -398,6 +399,7 @@ APP_PROVIDERS = {
     "deepseek": "deepseek",
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
+    "qwen mlx": "mlx",
     "local": "ollama",
     "demo": "fake",
 }

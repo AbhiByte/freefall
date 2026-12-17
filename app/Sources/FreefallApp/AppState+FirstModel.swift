@@ -20,6 +20,12 @@ extension AppState {
     /// or to one no check could beat.
     func pickFirstModel(then done: @escaping () -> Void) {
         guard providerPickedForMe else { done(); return }
+        if defaults === UserDefaults.standard,
+           FileManager.default.fileExists(atPath: UpdateController.profile.appendingPathComponent("inference/ready").path) {
+            chooseModel(BrainLaunch.mlxName)
+            done()
+            return
+        }
         let fromKeys = ModelChoice.firstWorking(keySaved: keyIsSaved, chatgpt: .unchecked, ollamaModels: [])
         applyFirstModel(fromKeys)
         guard ModelChoice.mayImprove(provider: provider) else { done(); return }

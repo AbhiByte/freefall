@@ -616,6 +616,15 @@ def load_config(
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local
 
+    if split_spec(cfg.provider)[0] == "mlx":
+        # The local profile is a closed pipeline, even with inherited hosted overrides.
+        cfg.decider = "local"
+        cfg.stt = "parakeet:v3"
+        cfg.live_provider = cfg.provider
+        cfg.grounder = ""
+        cfg.pointer = ""
+        cfg.allowed_providers = []
+        cfg.allowed_deciders = []
     cfg.kept_local = keep_local(cfg)
     return cfg
 

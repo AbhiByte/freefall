@@ -2,9 +2,11 @@
 PY := .venv/bin/python
 CLI := $(PY) -m freefall.cli
 
-.PHONY: focus-check app app-debug app-stable app-adhoc forget-signing brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
+.PHONY: local-setup local-check focus-check app app-debug app-stable app-adhoc forget-signing brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
 
 help:
+	@echo "make local-setup Install pinned Qwen MLX and Parakeet models on this Mac"
+	@echo "make local-check Exercise local voice, vision and a simulated click"
 	@echo "make focus-check  verify the built app, run the offline demo and test local text search"
 	@echo "make app         Python brain + Freefall.app in one go (scripts/install.sh), signed with a"
 	@echo "                 stable identity so rebuilds keep macOS permissions (the build says which)"
@@ -48,6 +50,12 @@ forget-signing:
 
 brain-only:
 	scripts/install.sh --brain
+
+local-setup: $(PY)
+	$(PY) scripts/local/install.py
+
+local-check: $(PY)
+	$(PY) scripts/local/check.py
 
 focus-check:
 	@test -x app/build/Freefall.app/Contents/MacOS/Freefall || { echo "Build first with make app-adhoc"; exit 1; }

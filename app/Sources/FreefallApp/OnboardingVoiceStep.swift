@@ -26,7 +26,11 @@ extension OnboardingView {
             .accessibilityElement(children: .ignore)
             .obLabel("Hold \(state.companion.talk.words) to talk, in any app. Change it in Settings > Shortcuts.")
 
-            speechModelList
+            if state.usesMLX {
+                Text("Parakeet v3 runs on this Mac for push-to-talk and Live. Switch on Live in the menu bar after setup.")
+            } else {
+                speechModelList
+            }
 
             OBSwitch(title: "Also speak replies", detail: "Off by default. Answers are always written on screen; this reads them out loud too.",
                      isOn: $state.voiceOn, hint: "Turns spoken replies on or off. Answers stay written on screen either way.")

@@ -91,6 +91,11 @@ extension OnboardingView {
     @ViewBuilder var agentStep: some View {
         VStack(alignment: .leading, spacing: 16) {
             firstLookSection
+            HStack {
+                Button(state.usesMLX ? "Qwen MLX selected" : "Use Qwen MLX") { pick(BrainLaunch.mlxName) }
+                    .buttonStyle(OBTextButton(accent: true)).disabled(state.usesMLX)
+                Text("On this Mac · Run make local-setup before use").font(.callout).foregroundStyle(OB.ink2)
+            }
             signedInSection
             manualSection
             if state.provider == "Demo" {

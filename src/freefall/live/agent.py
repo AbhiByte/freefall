@@ -486,11 +486,19 @@ class LiveAgent:
                     self._cancelled_calls.add(cid_str)
                     task.cancel()
         elif ev.kind == "transcript_in":
-            self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
+            local = getattr(self.backend, "local_input", False)
+            self.user_text = ev.text if ev.final or local else self.user_text + ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
             if ev.final and self.duplex and is_stop(ev.text):
                 await self._spoken_stop()
+            elif ev.final and local:
+                # Reuse Session.start and the same command parser, safety checks,
+                # replan logic and capture freshness rules as push-to-talk.
+                try:
+                    await s.start(ev.text, user=True)
+                except ValueError as exc:
+                    await s.emit("error", code="local_voice", message=str(exc))
         elif ev.kind == "transcript_out":
             if self.heard_stop:
                 return
@@ -509,6 +517,8 @@ class LiveAgent:
                 if self.duplex:
                     self.heard_stop = False
                     await self._barge_in()
+                    if getattr(self.backend, "local_input", False) and s.turn_busy():
+                        await s.stop()
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.

@@ -155,6 +155,27 @@ final class AppState: ObservableObject {
     @Published var provider: String {
         didSet {
             defaults.set(provider, forKey: "provider")
+            if oldValue != provider && (usesMLX || oldValue == BrainLaunch.mlxName) {
+                // Do not leave the previous provider receiving frames or microphone audio.
+                connectionAttempt = UUID()
+                endLive(notify: false)
+                if listening {
+                    listening = false
+                    mic.stop()
+                    endAudioCapture()
+                }
+                session?.close()
+                session = nil
+                pendingText.removeAll()
+                status = .off
+                brainReportsSpecs = []
+                brainReportsDecider = nil
+                brainReportsVoiceLocal = nil
+                if usesMLX {
+                    voiceEngine = .system
+                    mode = .dryRun
+                }
+            }
             if !pickingFirstModel { providerPickedForMe = false }  // the user chose: never picked again
         }
     }
@@ -267,7 +288,7 @@ final class AppState: ObservableObject {
     var liveVoice: Bool { voiceOn && !quietSessions }
 
     var speechSettings: SpeechSettings {
-        SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+        SpeechSettings(enabled: voiceOn, engine: usesMLX ? .system : voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
     }
 
     /// The running session keeps its engine; swap it for the new settings.
@@ -550,13 +571,17 @@ final class AppState: ObservableObject {
             UserDefaults(suiteName: "com.apple.HIToolbox")?.array(forKey: "AppleEnabledInputSources") as? [[String: Any]])
     }
 
-    var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
+    var usesMLX: Bool { provider == BrainLaunch.mlxName }
+    var selectedLive: String { usesMLX ? BrainLaunch.mlxSpec : LiveProviders.forApp(liveProvider) }
+    var providerSpec: String { usesMLX ? BrainLaunch.mlxSpec : BrainLaunch.spec(provider: provider, model: model) }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: usesMLX ? "parakeet:v3" : speechModel).serveArguments
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -586,8 +611,8 @@ final class AppState: ObservableObject {
     /// Live is on), OpenAI when its key is saved (speech-to-text and the
     /// safety check), and whoever the connected brain reported it uses.
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
+        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? selectedLive : nil,
+                              openAIKey: !usesMLX && KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
                               brainSpecs: brainReportsSpecs,
                               baseURL: { self.brainBaseURL(vendor: $0) })
@@ -604,6 +629,7 @@ final class AppState: ObservableObject {
     /// brain the app starts will read (environment, then its config file).
     var deciderSpec: String? {
         if let reported = brainReportsDecider { return reported }
+        if usesMLX { return "local" }
         return Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText)
     }
 
@@ -764,6 +790,23 @@ final class AppState: ObservableObject {
         }
         guard let url = BrainLaunch.sessionURL(brainURL) else {
             let why = "Enter a valid ws:// or wss:// address in Settings > Brain."
+            status = .unreachable(why)
+            brainNote = why
+            failPending(why)
+            endLiveWithoutSession()
+            return
+        }
+        if usesMLX && !firstLook && defaults === UserDefaults.standard &&
+            !FileManager.default.fileExists(atPath: UpdateController.profile.appendingPathComponent("inference/ready").path) {
+            let why = "Install Qwen and Parakeet first. Run make local-setup in the Freefall folder."
+            status = .unreachable(why)
+            brainNote = why
+            failPending(why)
+            endLiveWithoutSession()
+            return
+        }
+        if usesMLX && (!autoStartBrain || BrainLaunch.localEndpoint(url.absoluteString) == nil) {
+            let why = "Qwen MLX requires automatic startup with a local brain address."
             status = .unreachable(why)
             brainNote = why
             failPending(why)
@@ -957,6 +1000,17 @@ final class AppState: ObservableObject {
         }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
+            if self.usesMLX && !self.firstLook &&
+                (created.provider != BrainLaunch.mlxSpec || created.voice_local != true || created.decider != "local") {
+                s.close()
+                self.session = nil
+                let why = "The local Qwen profile could not be verified. Restart Freefall Focus."
+                self.status = .unreachable(why)
+                self.brainNote = why
+                self.failPending(why)
+                self.endLiveWithoutSession()
+                return
+            }
             self.status = .connected
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
@@ -991,8 +1045,8 @@ final class AppState: ObservableObject {
                 self.notify(.reconnected, state: .done)
             }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
-                s.startLive(provider: LiveProviders.forApp(self.liveProvider))
+            if self.live && (self.usesMLX || (!self.voiceKeptLocal && !self.voiceStaysLocal)) {
+                s.startLive(provider: self.selectedLive)
             } else if self.live {
                 self.endLive(notify: false)
             }
@@ -1370,7 +1424,7 @@ final class AppState: ObservableObject {
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
-        if voiceKeptLocal || voiceStaysLocal {
+        if !usesMLX && (voiceKeptLocal || voiceStaysLocal) {
             wantsLive = false
             notify(.liveRefused(model: LocalSpeechModel.named(speechModel), whisperServer: voiceLocal), state: .error)
             return
@@ -1393,7 +1447,7 @@ final class AppState: ObservableObject {
         }
         live = true
         liveDetail = "Starting"
-        if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
+        if let session, status == .connected { session.startLive(provider: selectedLive) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
 

@@ -5,6 +5,36 @@ import Testing
 @testable import FreefallCore
 
 @MainActor struct FocusTests {
+    @Test func localModelChoosesNoKeysOrCloudVoice() {
+        let state = onboardingState()
+        state.applyBrainSettings = {}
+        state.voiceEngine = .openai
+        state.mode = .background
+        state.chooseModel(BrainLaunch.mlxName)
+        #expect(state.brainProviderSpec == "mlx:qwen3-vl-4b")
+        #expect(state.brainArguments.contains("parakeet:v3"))
+        #expect(state.selectedLive == state.brainProviderSpec)
+        #expect(state.brainAccounts.isEmpty)
+        #expect(state.speechSettings.engine == .system)
+        #expect(state.recipients(includeLive: true).isEmpty)
+        #expect(state.mode == .dryRun)
+        #expect(Disclosure.recipient(spec: state.providerSpec) == nil)
+    }
+
+    @Test func localModelRefusesRemoteBrainAndMismatchedSession() {
+        let state = onboardingState()
+        state.applyBrainSettings = {}
+        state.chooseModel(BrainLaunch.mlxName)
+        state.brainURL = "wss://example.com/v1/session"
+        state.connect()
+        #expect(state.session == nil && state.brainNote?.contains("local brain") == true)
+        let session = ClientSession(config: SessionConfig())
+        state.session = session
+        state.wire(session)
+        session.events.connected(SessionCreated(session: "wrong", provider: "other", decider: "local", voice_local: true))
+        #expect(state.session == nil && session.stopped)
+    }
+
     @Test func newProfileStartsInDryRun() {
         #expect(onboardingState().mode == .dryRun)
     }
